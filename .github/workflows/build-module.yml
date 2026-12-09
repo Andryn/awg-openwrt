@@ -84,19 +84,9 @@ jobs:
       - name: Install Python dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-pyelftools
-
-      - name: Cache OpenWrt SDK
-        id: cache-sdk
-        uses: actions/cache@v4
-        env:
-          cache-name: "cache-sdk-${{ matrix.build_env.tag }}-${{ matrix.build_env.target}}-${{ matrix.build_env.subtarget}}"
-        with:
-          path: openwrt-sdk-*/
-          key: ubuntu-2404-sdk-v2-${{ env.cache-name }}
+          sudo apt-get install -y coreutils python3-pyelftools
 
       - name: Download and extract OpenWrt SDK
-        if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
           echo "pkgarch: ${{ matrix.build_env.pkgarch}}, target:${{ matrix.build_env.target}}, subtarget: ${{ matrix.build_env.subtarget}}"
 
@@ -140,22 +130,42 @@ jobs:
           
           cd "$SDK_DIR"
 
-          # Fix GNU install detection
-          sudo apt-get install -y --reinstall coreutils
-
+          # Use verified system GNU tools for SDK prerequisite checks.
+          echo "=== SDK GNU install fix v3 ==="
           export LC_ALL=C
+          export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+          export ORIG_PATH="$PATH"
 
-          echo "=== GNU install diagnostics ==="
           cat /etc/os-release
-          type -a install
+          type -a install grep make
           /usr/bin/install --version
-          /usr/bin/install --version | grep GNU
+          /usr/bin/install --version | /usr/bin/grep GNU
+          echo "ORIG_PATH=$ORIG_PATH"
 
-          # Use explicit GNU install path
-          sed -i 's|^\([[:space:]]*\)install --version|\1/usr/bin/install --version|' include/prereq-build.mk
+          # Patch only the install candidate, keeping the GNU check enabled.
+          sed -i -E 's@^([[:space:]]*)(/usr/bin/)?install --version[[:space:]]*\|[[:space:]]*(/usr/bin/)?grep GNU@\1/usr/bin/install --version | /usr/bin/grep GNU@' include/prereq-build.mk
+          /usr/bin/grep -A 2 'SetupHostCommand,install' include/prereq-build.mk
+          /usr/bin/grep -F '/usr/bin/install --version | /usr/bin/grep GNU' include/prereq-build.mk
 
-          echo "=== Patched prerequisite check ==="
-          grep -A 2 'SetupHostCommand,install' include/prereq-build.mk
+          # Test the SDK's own check before updating feeds.
+          mkdir -p tmp
+          rm -f staging_dir/host/.prereq-build tmp/.prereq-error
+          echo "=== SDK check-install ==="
+          if ! /usr/bin/make -r -f include/prereq-build.mk check-install \
+              TOPDIR="$PWD" STAGING_DIR_HOST="$PWD/staging_dir/host" \
+              SDK=1 PATH="$ORIG_PATH"; then
+            echo "=== SDK check-install failed; expanded recipe ==="
+            /usr/bin/make -n -r -f include/prereq-build.mk check-install \
+                TOPDIR="$PWD" STAGING_DIR_HOST="$PWD/staging_dir/host" \
+                SDK=1 PATH="$ORIG_PATH" || true
+            echo "=== SDK check-install shell trace ==="
+            /usr/bin/make -r -f include/prereq-build.mk check-install \
+                TOPDIR="$PWD" STAGING_DIR_HOST="$PWD/staging_dir/host" \
+                SDK=1 PATH="$ORIG_PATH" SHELL=/bin/sh '.SHELLFLAGS=-x -c' || true
+            exit 1
+          fi
+          echo "=== SDK check-install passed ==="
+          ls -l staging_dir/host/bin/install
 
           # Update feeds to include LuCI
           ./scripts/feeds update -a
@@ -179,6 +189,10 @@ jobs:
           # Find SDK directory
           SDK_DIR=$(find . -maxdepth 1 -name "openwrt-sdk-*" -type d | head -n1)
           cd "$SDK_DIR"
+
+          export LC_ALL=C
+          export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+          export ORIG_PATH="$PATH"
 
           echo "Building AmneziaWG packages..."
 
