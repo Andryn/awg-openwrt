@@ -191,8 +191,9 @@ jobs:
           echo "Built packages:"
           ls -la awgrelease/
 
-      - name: Release
-        uses: softprops/action-gh-release@v1
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
         with:
-          files: awgrelease/*.?pk
-          tag_name: v${{ matrix.build_env.tag }}
+          name: AWG-3.1-OpenWrt-23.05.5
+          path: awgrelease/*.ipk
+          if-no-files-found: error
